@@ -37,20 +37,17 @@ OP12 现场：`use_freezer=true`，`CONFIG_ANDROID_BINDER_IPC=y`，`CONFIG_CGROU
 
 ## 4. 推荐实现路径（计划）
 
-### Phase 0 — 探针固化（已部分完成）
+### Phase 0 — 探针固化
 
 - [x] OP12：`BINDER_FREEZE` / `GET_FROZEN_INFO` 对他 pid 成功  
-- [ ] `bgfreeze selfcheck` 打印 `binder_freeze=ok|fail`（替换「unavailable」文案）  
-- [ ] 多机抽样（若有）
+- [x] `bgfreeze selfcheck`：`binder_freeze=` + `allow_binder_freeze=`（v0.6.9+）
 
-### Phase 1 — 可选能力，默认关
+### Phase 1 — 可选能力，默认关（已实装 v0.6.9）
 
-- 新开关文件：`/data/adb/ksu-bgfreeze/allow-binder-freeze`（或 WebUI 高级项）  
-- `mode=stop` 且开关存在时：  
-  `for pid in uid_pids: BINDER_FREEZE(pid,1,timeout)` → 失败则 **不** cgroup 冻，打日志 / 计入 circuit  
-  成功 → 现有 `cgroup.freeze=1`  
-- 解冻：`cgroup=0` → `BINDER_FREEZE(pid,0)`  
-- 超时/`EAGAIN`：短重试有上限（禁风暴）
+- [x] `/data/adb/ksu-bgfreeze/allow-binder-freeze`  
+- [x] 有门闩：`BINDER_FREEZE` → `cgroup.freeze`；失败则不进 cgroup（`freeze-skip`）  
+- [x] 解冻：`cgroup=0` → binder unfreeze  
+- [x] `EAGAIN` 短重试有上限
 
 ### Phase 2 — 实机验收（应用宝）
 

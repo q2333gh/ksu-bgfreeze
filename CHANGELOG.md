@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.9
+
+- Phase 1 full tombstone path: opt-in `allow-binder-freeze` → BINDER_FREEZE then cgroup; thaw reverses
+- `selfcheck` reports `binder_freeze=` probe and `allow_binder_freeze=`
+- Default remains CPU-only freeze (gate file absent)
+
 ## v0.6.8
 
 - Research-aligned freezer: dual cgroup path (`apps/uid_*` + AOSP `uid_*`); richer `selfcheck`

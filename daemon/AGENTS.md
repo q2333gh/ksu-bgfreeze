@@ -5,7 +5,7 @@
 ## Stack
 
 - Rust edition 2021；CI：`aarch64-linux-android`（NDK）；本地可 musl（`CROSS_ROOT`）。
-- 入口：`src/main.rs`；模块：`config` / `freezer` / `hail` / `ipc` / `lock` / `logutil` / `procscan`。
+- 入口：`src/main.rs`；模块：`config` / `freezer` / `binder` / `hail` / `ipc` / `lock` / `logutil` / `procscan`。
 - `version` 与 `module/module.prop` 对齐（`ship.sh` / `bump-version.sh` 会改 `Cargo.toml`）。
 
 ## Commands
@@ -21,5 +21,6 @@ bash scripts/build-daemon.sh          # → module/bin/bgfreeze
 - 热路径：每轮至多一次 `/proc` 快照；**空黑名单 idle**（勿 dumpsys / 勿冻包）。
 - 前台未知 → 本轮不冻；IPC：`ipc::run_capped` + 配额；失败熔断 → `circuit.open` + 回 `stop`。
 - `mode=disable` 仅当 `allow-disable` 存在；否则写回 `stop`。
+- Binder 双冻仅当 `allow-binder-freeze` 存在：冻 binder→cgroup，解 cgroup→binder；失败则 `freeze-skip`。
 - cgroup-uid freeze 优先于 SIGSTOP；信号/写 cgroup.procs 前 **uid 复核**（TOCTOU）。
-- 改冻结/Binder 前读 `docs/SYSTEMS_PROGRAMMING_REVIEW.md`；复杂度：`docs/BIG_O_ANALYSIS.md`。
+- 改冻结/Binder 前读 `docs/SYSTEMS_PROGRAMMING_REVIEW.md` · `docs/FULL_TOMBSTONE_FEASIBILITY.md`。

@@ -17,15 +17,15 @@
 | 会不会用到内核能力？ | **会**——通过 sysfs 调用内核**已有的** cgroup freezer |
 
 ```text
-App / system_server     ← Binder freeze 在框架/驱动（本仓不做）
+App / system_server
         ▲
-bgfreeze (root 用户态)  ← KernelSU 模块装的常驻进程
-        │ open/write
+bgfreeze (root 用户态)  ← KernelSU 模块；可选 BINDER_FREEZE ioctl
+        │ open/write / ioctl
         ▼
-内核 cgroup freezer     ← 真正挂起线程；我们只「调用」不「实现」
+内核 cgroup freezer + binder 驱动
 ```
 
-**口径**：有「调用内核设施的 root 用户态能力」，没有「内核级插件 / 完整框架墓碑」。
+**口径**：调用内核已有设施的 root 用户态模块；完整双冻须 `allow-binder-freeze`（默认关）。
 
 ## 3. 核心机制（一句话）
 
@@ -55,16 +55,14 @@ AOSP 风格机器也可能是：
 1. **先** Binder freeze（`ioctl(/dev/binder, BINDER_FREEZE)`）  
 2. **再** `cgroup.freeze`
 
-| | 当前默认 | 完整墓碑（驱动层） |
+| | 默认（无门闩） | `touch allow-binder-freeze` |
 |--|----------|-------------------|
 | CPU | ✅ cgroup.freeze | ✅ |
-| Binder | ❌（未接线） | ✅ `BINDER_FREEZE` |
-| 风险 | 冻后 sync Binder 可能杀被冻进程 | 驱动直接回 `BR_FROZEN_REPLY` |
+| Binder | ❌ | ✅ `BINDER_FREEZE`→再 cgroup |
+| 风险 | 冻后 sync 可能杀被冻进程 | 驱动回 `BR_FROZEN_REPLY`；仍须小名单 |
 
-**机会（2026-11 调研 + OP12 探针）**：root 用户态**可以直接**打 `BINDER_FREEZE`，**不必**改 AMS / Xposed。OP12 上对他 pid freeze/thaw 已成功。  
-→ 详细评估与分阶段计划：[`FULL_TOMBSTONE_FEASIBILITY.md`](FULL_TOMBSTONE_FEASIBILITY.md)。
-
-当前发版仍只宣传「黑名单后台 CPU 冻结」；Binder 双冻须门闩、默认关。
+门闩文件：`/data/adb/ksu-bgfreeze/allow-binder-freeze`（与 `allow-disable` 同风格）。  
+→ [`FULL_TOMBSTONE_FEASIBILITY.md`](FULL_TOMBSTONE_FEASIBILITY.md)。
 
 ## 5. 系统怎么转起来
 
@@ -130,7 +128,7 @@ OP12 上这条曾把 system_server 打出 `Failed transaction`；**默认关闭*
 | 回前台 | `thaw …` |
 | Hail 熔断 | `circuit-open …`，之后当 stop |
 
-自检：`bgfreeze selfcheck` 或 `apps.sh diagnose`（backend、是否有 apps 层级、Binder 标明不可用）。
+自检：`bgfreeze selfcheck` / `apps.sh diagnose`（backend、`binder_freeze=ok|fail|…`、`allow_binder_freeze=`）。
 
 ## 9. 配置与产物位置
 
@@ -140,6 +138,7 @@ OP12 上这条曾把 system_server 打出 `Failed transaction`；**默认关闭*
 | `/data/adb/ksu-bgfreeze/blacklist.txt` | 黑名单 |
 | `/data/adb/ksu-bgfreeze/mode` | `stop` / `disable` |
 | `/data/adb/ksu-bgfreeze/allow-disable` | Hail 门闩 |
+| `/data/adb/ksu-bgfreeze/allow-binder-freeze` | 双冻（Binder+cgroup）门闩，默认无 |
 | `/data/local/tmp/ksu-bgfreeze.log` | 运行日志 |
 
 ## 10. 相关文档地图

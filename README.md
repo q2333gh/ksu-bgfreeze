@@ -18,7 +18,7 @@ WebUI 可选两种冻结模式：
 | **SIGSTOP / cgroup**（默认） | cgroup-uid / freezer / `SIGSTOP` | 回前台解冻 |
 | **Hail 停用**（需门闩） | `am force-stop` + 整包 `pm disable`（对齐 [Hail](https://github.com/aistra0528/Hail)） | WebUI「解冻」或「打开」（enable + 启动） |
 
-**敢随便开（v0.6）**：空黑名单空转；前台未知不冻；每轮 Binder IPC 配额；`mode=disable` 必须先 `touch /data/adb/ksu-bgfreeze/allow-disable`（开机保留还要 `allow-disable-on-boot`）。
+**敢随便开（v0.6）**：空黑名单空转；前台未知不冻；每轮 Binder IPC 配额；`mode=disable` 必须先 `touch …/allow-disable`；完整双冻另须 `touch …/allow-binder-freeze`（默认关）。
 
 停用模式下桌面图标可能消失，这是 PackageManager 整包 disable 的正常表现。
 

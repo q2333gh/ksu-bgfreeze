@@ -22,6 +22,8 @@ pub struct Paths {
     pub allow_disable: PathBuf,
     /// Boot may keep disable mode only if this + allow_disable exist.
     pub allow_disable_on_boot: PathBuf,
+    /// Opt-in: BINDER_FREEZE before cgroup (full tombstone path). Default off.
+    pub allow_binder_freeze: PathBuf,
 }
 
 impl Paths {
@@ -43,6 +45,7 @@ impl Paths {
             packages_list: PathBuf::from("/data/system/packages.list"),
             allow_disable: data.join("allow-disable"),
             allow_disable_on_boot: data.join("allow-disable-on-boot"),
+            allow_binder_freeze: data.join("allow-binder-freeze"),
             blacklist,
             data,
             moddir,
@@ -51,6 +54,10 @@ impl Paths {
 
     pub fn disable_allowed(&self) -> bool {
         self.allow_disable.is_file()
+    }
+
+    pub fn binder_freeze_allowed(&self) -> bool {
+        self.allow_binder_freeze.is_file()
     }
 
     /// Boot may keep disable only when both allow files exist (service.sh also enforces).

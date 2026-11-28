@@ -6,6 +6,7 @@
 //! - blacklist walk: Θ(N + P) using the shared snapshot
 //! - disable verify: Θ(D) once per poll (one `pm list -d`)
 
+mod binder;
 mod config;
 mod freezer;
 mod hail;
@@ -81,14 +82,18 @@ fn selfcheck() -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::NotFound, "module.prop missing"));
     }
     println!("version={}", env!("CARGO_PKG_VERSION"));
-    println!("{}", freezer::diagnose());
+    println!("{}", freezer::diagnose(paths.binder_freeze_allowed()));
     let snap = scan_procs()?;
     if snap.by_uid.is_empty() {
         return Err(io::Error::new(io::ErrorKind::Other, "empty proc snap"));
     }
     println!("proc_uids={}", snap.by_uid.len());
     let mode = Settings::load(&paths)?.mode;
-    println!("mode={mode:?} allow_disable={}", paths.disable_allowed());
+    println!(
+        "mode={mode:?} allow_disable={} allow_binder_freeze={}",
+        paths.disable_allowed(),
+        paths.binder_freeze_allowed()
+    );
     let bl = read_blacklist(&paths.blacklist).unwrap_or_default();
     println!("blacklist_n={}", bl.len());
     Ok(())
@@ -119,11 +124,13 @@ fn run_daemon() -> io::Result<()> {
     let mut settings = Settings::load(&paths)?;
     let backend = freezer::detect();
     log.write(&format!(
-        "start pid={} mode={:?} backend={} allow_disable={} ipc_budget={} rust=1 safe_enable=1",
+        "start pid={} mode={:?} backend={} allow_disable={} allow_binder_freeze={} binder_probe={} ipc_budget={} rust=1 safe_enable=1",
         std::process::id(),
         settings.mode,
         backend.as_str(),
         paths.disable_allowed(),
+        paths.binder_freeze_allowed(),
+        binder::probe(),
         IPC_PER_POLL
     ))?;
 
@@ -402,16 +409,25 @@ fn tick_stop(
 
     let empty = UidSnap::default();
     let us = snap.by_uid.get(&uid).unwrap_or(&empty);
+    let use_binder = paths.binder_freeze_allowed();
 
     if fg.as_deref() == Some(pkg) {
         bg_since.remove(pkg);
         if frozen.remove(pkg) {
-            let n = freezer::thaw_uid(backend, uid, us).unwrap_or(0);
-            let _ = fs::remove_file(paths.data.join(format!("frozen.{pkg}")));
-            log.write(&format!(
-                "thaw {pkg} uid={uid} backend={} n={n}",
-                backend.as_str()
-            ))?;
+            match freezer::thaw_uid(backend, uid, us, use_binder) {
+                Ok(r) => {
+                    let _ = fs::remove_file(paths.data.join(format!("frozen.{pkg}")));
+                    log.write(&format!(
+                        "thaw {pkg} uid={uid} backend={} n={} binder={}",
+                        backend.as_str(),
+                        r.units,
+                        binder_tag(r.binder.as_ref())
+                    ))?;
+                }
+                Err(e) => {
+                    log.write(&format!("thaw-fail {pkg} uid={uid} err{{{e}}}"))?;
+                }
+            }
         }
         return Ok(());
     }
@@ -431,12 +447,20 @@ fn tick_stop(
             }
         };
         if woke {
-            let n = freezer::freeze_uid(backend, uid, us).unwrap_or(0);
-            last_watch.insert(pkg.to_string(), Instant::now());
-            log.write(&format!(
-                "WAKE {pkg} uid={uid} backend={} refreeze={n}",
-                backend.as_str()
-            ))?;
+            match freezer::freeze_uid(backend, uid, us, use_binder) {
+                Ok(r) => {
+                    last_watch.insert(pkg.to_string(), Instant::now());
+                    log.write(&format!(
+                        "WAKE {pkg} uid={uid} backend={} refreeze={} binder={}",
+                        backend.as_str(),
+                        r.units,
+                        binder_tag(r.binder.as_ref())
+                    ))?;
+                }
+                Err(e) => {
+                    log.write(&format!("WAKE-fail {pkg} uid={uid} err{{{e}}}"))?;
+                }
+            }
         } else {
             let due = last_watch
                 .get(pkg)
@@ -455,15 +479,41 @@ fn tick_stop(
         return Ok(());
     }
 
-    let added = freezer::freeze_uid(backend, uid, us).unwrap_or(0);
-    frozen.insert(pkg.to_string());
-    let _ = fs::write(paths.data.join(format!("frozen.{pkg}")), b"1\n");
-    last_watch.insert(pkg.to_string(), Instant::now());
-    log.write(&format!(
-        "freeze {pkg} uid={uid} backend={} n={added}",
-        backend.as_str()
-    ))?;
+    match freezer::freeze_uid(backend, uid, us, use_binder) {
+        Ok(r) => {
+            if use_binder {
+                if let Some(ref b) = r.binder {
+                    log.write(&format!(
+                        "binder-freeze {pkg} uid={uid} ok={} fail={}",
+                        b.ok, b.fail
+                    ))?;
+                }
+            }
+            frozen.insert(pkg.to_string());
+            let _ = fs::write(paths.data.join(format!("frozen.{pkg}")), b"1\n");
+            last_watch.insert(pkg.to_string(), Instant::now());
+            log.write(&format!(
+                "freeze {pkg} uid={uid} backend={} n={} binder={}",
+                backend.as_str(),
+                r.units,
+                binder_tag(r.binder.as_ref())
+            ))?;
+        }
+        Err(e) => {
+            log.write(&format!(
+                "freeze-skip {pkg} uid={uid} binder={} err{{{e}}}",
+                use_binder
+            ))?;
+        }
+    }
     Ok(())
+}
+
+fn binder_tag(st: Option<&binder::BinderStats>) -> String {
+    match st {
+        Some(b) => format!("ok={}/fail={}", b.ok, b.fail),
+        None => "off".into(),
+    }
 }
 
 fn trip_circuit(paths: &Paths, reason: &str) -> io::Result<()> {

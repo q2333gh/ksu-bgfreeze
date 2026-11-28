@@ -52,7 +52,7 @@ bash scripts/hot-update.sh              # 打印机内完整 zip 热更步骤
 1. **改完必闭环**：升 `version`/`versionCode` + `CHANGELOG` → `ship.sh`（或等价 commit）→ push Origin → 同步 GitHub `main` → Precheck / Auto Tag / Release 全绿。例外：用户禁止提交/发版；纯问答；**仅文档且未要求发版可不升号**。
 2. **immutable only**：禁手搓残缺 release、禁 `git tag -f`、禁复用 `versionCode`/tag；失败只能升号。→ skill `release`。
 3. **特权路径安全**：fail-fast + 熔断；`flock`；只动黑名单 uid≥10000；PID 用前复核 uid / cgroup-uid；Binder 超时配额；热路径 Θ(T) 一拍；**WebUI/apps.sh 禁止 `/proc` 全表扫描**。→ `docs/SYSTEMS_PROGRAMMING_REVIEW.md` · `module/AGENTS.md`。
-4. **黑名单-only**；默认 `mode=stop`；`disable` 须 `allow-disable`。
+4. **黑名单-only**；默认 `mode=stop`；`disable` 须 `allow-disable`；Binder 双冻须 `allow-binder-freeze`（默认关）。
 5. **机内热更**：完整 Release zip + `apps.sh hot-update`；`status` → `aligned=1`。禁只拷脚本/webroot。
 6. **生成物**：`daemon/target/` 不当源；`dist/*.zip` 可提交作产物，≠ 已发版。
 
