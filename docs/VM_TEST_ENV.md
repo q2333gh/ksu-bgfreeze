@@ -126,7 +126,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\12531\bgfreeze-avd\
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell getprop sys.boot_completed   # 1
 ```
 
-OP12 仍只做已绿包冒烟；破坏性探针默认走本 AVD。
+OP12 仍只做已绿包冒烟；破坏性探针默认走本 AVD。完整双冻见 §10。
 
 ## 8. Snapshot / Checkpoint（要不要）
 
@@ -144,6 +144,7 @@ Y9 已建：
 |-----|------|
 | `clean-pre-ksu` | 干净 API36 + 尚未打 KSU |
 | `with-apis-and-module` | 已装 ApiDemos + 解压 `ksu-bgfreeze` 到 `/data/adb/modules/` |
+| `full-dual-freeze-pass` | **完整双冻验收通过后**（见 §10） |
 
 建议：破坏实验前 `save`，失败后 `load`；改系统镜像后旧 snap 会失效。
 
@@ -158,3 +159,29 @@ Y9 已建：
 | 真·KernelSU 模块生命周期（`ksud` 开机拉 `service.sh`） | ❌ 依赖可用的 KSU；当前 LKM 与本 AVD 内核不兼容 |
 
 **结论**：AVD 可当 L1/L2 靶机（cgroup + daemon）；**完整 KernelSU 模块路径**需等兼容 x86_64 LKM（ENDBR）或改用 Magisk / 真机 OP12。已把 `ramdisk` 恢复为 stock。
+
+## 10. 完整双冻验收（AVD，非冒烟）
+
+**2026-11-29（台北）在 Y9 `bgfreeze-a16` 上对 v0.6.9 x86_64 二进制跑通。**
+
+流程：`load with-apis-and-module` → 推 `bgfreeze-x86_64` → `scripts/avd-full-test.sh`：
+
+1. `touch allow-binder-freeze`，黑名单仅 `io.appium.android.apis`  
+2. 启动 ApiDemos → HOME  
+3. 跑 daemon，等到 `binder-freeze … ok=1` + `freeze … cgroup-uid` + `cgroup.freeze=1`  
+4. 再打开 App → `thaw … binder=ok=1` + `cgroup.freeze=0`  
+5. 去掉门闩；`save full-dual-freeze-pass`
+
+实测日志要点：
+
+```text
+binder_freeze=ok allow_binder_freeze=true
+binder-freeze io.appium.android.apis uid=10216 ok=1 fail=0
+freeze … backend=cgroup-uid n=1 binder=ok=1/fail=0
+cgroup.freeze=1
+thaw … n=1 binder=ok=1/fail=0
+cgroup.freeze_after=0
+PASS_dual_freeze_uid=10216
+```
+
+复跑：PC 上 NDK 编 `x86_64-linux-android`，`adb push` 二进制与 `scripts/avd-full-test.sh`，`adb shell sh /data/local/tmp/avd-full-test.sh`。失败则 `adb emu avd snapshot load with-apis-and-module`。

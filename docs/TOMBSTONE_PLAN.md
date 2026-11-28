@@ -26,7 +26,7 @@
 | **S0 Idle** | 黑名单空 | 不扫包、不冻；仅 start 日志 | ✅ OP12 已证 |
 | **S1 Fg-skip** | 名单 ∩ 前台 / fg 未知 | 不冻 | ⏳ 需非空名单验 |
 | **S2 Frozen** | 名单 ∩ 后台 ≥ delay；stop | `cgroup.freeze=1`（apps/ 或 uid_/） | ⏳ 代码有；日志未证 |
-| **S2b Full** | S2 + `allow-binder-freeze` | 先 `BINDER_FREEZE` 再 cgroup | ✅ 代码 v0.6.9+（默认关门闩）；待实机开闸验收 |
+| **S2b Full** | S2 + `allow-binder-freeze` | 先 `BINDER_FREEZE` 再 cgroup | ✅ 代码 v0.6.9+；**AVD 完整验收 PASS**（ApiDemos 冻/解）；OP12 开闸仍建议小名单 |
 | **S3 Thaw** | 回前台 / 移出名单 / thaw | freeze=0 | ⏳ |
 | **S4 Hail** | allow-disable + disable | pm disable；失败熔断 | ❌ OP12 失败 → 仅 opt-in |
 | **S5 Circuit** | Binder 超预算 | 强制 stop | ✅ 已落地 |
