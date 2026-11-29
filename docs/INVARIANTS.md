@@ -20,12 +20,16 @@ Host: `cd daemon && cargo test`.
 | I12 | Critical / OEM packages refused for Hail disable | Incident 2026-11-28 | `hail::critical_pkgs_refused`; `hail::apply_disable_refuses_critical_without_ipc` |
 | I13 | Binder-fail message patterns open circuit path | v0.4.1 `Failed transaction` storm | `hail::binder_fail_patterns_from_incident`; `ipc::looks_binder_fail_matches_storm_signatures` |
 | I14 | Boot disable needs both `allow-disable` and `allow-disable-on-boot` | Incident boot constraints | `policy::boot_disable_needs_both_gates`; `config::binder_gate_and_boot_disable_files` |
+| I15 | No live pids → clear sticky `frozen.*` (no WAKE on cold start splash) | OP12 YYB: blacklist → kill → relaunch stuck on loading | `policy::clear_frozen_when_no_pids_after_kill` |
+| I16 | WAKE re-freeze needs bg delay + pids + thawed | Same hang; WAKE bypassed DELAY | `policy::wake_refreeze_requires_bg_delay_and_pids` |
+| I17 | ColorOS `ResumedActivity:` parses as FG | OP12 `fg-unknown` storm blocked thaw | `main::extract_pkg_coloros_resumed_activity` |
 
 ## Counterexamples found
 
 | Finding | Status |
 |---------|--------|
 | `freeze_uid` with `allow_binder`: binder succeeded, `uid_freeze_path` missing → returned `Ok` **leaving binder frozen** (half-tombstone) | **Fixed** via `freeze_pipeline` rollback on `Ok(None)` / CPU `Err` |
+| Sticky `frozen.*` + WAKE after swipe-kill relaunch freezes splash mid-init; ColorOS `ResumedActivity:` unread → `fg-unknown` blocks thaw | **Fixed** v0.6.11: clear-frozen on no-pids; WAKE gated by DELAY; parse `ResumedActivity:` |
 | `docs/INDUSTRY_COMPARE.md` still said module has no Binder freeze (pre-v0.6.9) | **Docs updated** |
 | `docs/FEASIBILITY.md` claimed POC is SIGSTOP-only | **Deleted** (superseded by `FULL_TOMBSTONE_FEASIBILITY.md`) |
 

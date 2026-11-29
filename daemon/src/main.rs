@@ -408,6 +408,17 @@ fn tick_stop(
     let us = snap.by_uid.get(&uid).unwrap_or(&empty);
     let use_binder = policy::binder_freeze_enabled(paths.binder_freeze_allowed());
 
+    // Swipe-kill / process death: drop sticky frozen marker so relaunch is not
+    // WAKE-refrozen during splash (hangs forever on first loading screen).
+    if policy::clear_frozen_when_no_pids(us.pids.len()) {
+        if frozen.remove(pkg) {
+            let _ = fs::remove_file(paths.data.join(format!("frozen.{pkg}")));
+            log.write(&format!("clear-frozen {pkg} uid={uid} reason=no-pids"))?;
+        }
+        bg_since.remove(pkg);
+        return Ok(());
+    }
+
     if fg.as_deref() == Some(pkg) {
         bg_since.remove(pkg);
         if frozen.remove(pkg) {
@@ -430,20 +441,24 @@ fn tick_stop(
     }
 
     let since = *bg_since.entry(pkg.to_string()).or_insert(now_unix);
-    if now_unix.saturating_sub(since) < DELAY.as_secs() {
+    let bg_secs = now_unix.saturating_sub(since);
+    if bg_secs < DELAY.as_secs() {
         return Ok(());
     }
 
-    // Already marked frozen: detect WAKE
+    // Already marked frozen: WAKE only after bg delay (same gate as first freeze)
     if frozen.contains(pkg) {
-        let woke = match backend {
-            Backend::CgroupUid => !freezer::is_cgroup_frozen(uid) && !us.pids.is_empty(),
-            _ => {
-                let running = us.pids.iter().filter(|(_, s)| *s != 'T').count();
-                running > 0
-            }
+        let appears_thawed = match backend {
+            Backend::CgroupUid => !freezer::is_cgroup_frozen(uid),
+            _ => us.pids.iter().any(|(_, s)| *s != 'T'),
         };
-        if woke {
+        if policy::may_wake_refreeze(
+            true,
+            us.pids.len(),
+            appears_thawed,
+            bg_secs,
+            DELAY.as_secs(),
+        ) {
             match freezer::freeze_uid(backend, uid, us, use_binder) {
                 Ok(r) => {
                     last_watch.insert(pkg.to_string(), Instant::now());
@@ -576,7 +591,8 @@ fn foreground_pkg(
         return (cache.0.clone(), cache.2);
     }
     if !budget.try_take() {
-        return (cache.0.clone(), false);
+        // Prefer last known-good FG over forcing unknown (unknown blocks thaw).
+        return (cache.0.clone(), cache.2);
     }
     let out = ipc::run_capped(
         "/system/bin/dumpsys",
@@ -584,28 +600,49 @@ fn foreground_pkg(
         DUMPSYS_TIMEOUT,
         DUMPSYS_MAX,
     );
-    let Ok(bytes) = out else {
-        cache.0 = None;
-        cache.1 = Instant::now();
-        cache.2 = false;
-        return (None, false);
+    let found = match out {
+        Ok(bytes) => extract_fg_from_dumpsys(&String::from_utf8_lossy(&bytes)),
+        Err(_) => None,
     };
-    let s = String::from_utf8_lossy(&bytes);
-    let mut found = None;
-    for line in s.lines() {
-        if line.contains("mResumedActivity") || line.contains("topResumedActivity") {
-            if let Some(pkg) = extract_pkg_from_activity_line(line) {
-                found = Some(pkg);
-                break;
-            }
+    let found = found.or_else(|| {
+        if !budget.try_take() {
+            return None;
         }
-    }
+        let win = ipc::run_capped(
+            "/system/bin/dumpsys",
+            &["window", "windows"],
+            DUMPSYS_TIMEOUT,
+            DUMPSYS_MAX,
+        )
+        .ok()?;
+        extract_fg_from_dumpsys(&String::from_utf8_lossy(&win))
+    });
     // No resumed line → treat as unknown (fail-safe: do not freeze)
     let ok = found.is_some();
     cache.0 = found.clone();
     cache.1 = Instant::now();
     cache.2 = ok;
     (found, ok)
+}
+
+/// ColorOS/AOSP: `topResumedActivity`, `mResumedActivity`, or `ResumedActivity:`.
+fn is_resumed_activity_line(line: &str) -> bool {
+    line.contains("topResumedActivity")
+        || line.contains("mResumedActivity")
+        || line.contains("ResumedActivity:")
+        || line.contains("mFocusedApp")
+        || line.contains("mCurrentFocus")
+}
+
+fn extract_fg_from_dumpsys(s: &str) -> Option<String> {
+    for line in s.lines() {
+        if is_resumed_activity_line(line) {
+            if let Some(pkg) = extract_pkg_from_activity_line(line) {
+                return Some(pkg);
+            }
+        }
+    }
+    None
 }
 
 fn extract_pkg_from_activity_line(line: &str) -> Option<String> {
@@ -640,6 +677,18 @@ mod tests {
         assert_eq!(
             extract_pkg_from_activity_line(line).as_deref(),
             Some("com.example.app")
+        );
+    }
+
+    #[test]
+    fn extract_pkg_coloros_resumed_activity() {
+        // OP12 ColorOS: field is `ResumedActivity:` (no m/top prefix) — old parser → fg-unknown storm
+        let line =
+            "  ResumedActivity: ActivityRecord{227102442 u0 com.tencent.android.qqdownloader/.activity.MainActivity t2160}";
+        assert!(is_resumed_activity_line(line));
+        assert_eq!(
+            extract_fg_from_dumpsys(line).as_deref(),
+            Some("com.tencent.android.qqdownloader")
         );
     }
 

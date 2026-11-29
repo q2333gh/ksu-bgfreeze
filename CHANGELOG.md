@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.11
+
+- Fix OP12 YYB splash hang after blacklist → swipe-kill → relaunch: clear sticky `frozen.*` when uid has no pids; WAKE re-freeze now requires the same bg DELAY as first freeze
+- Fix ColorOS FG probe: parse `ResumedActivity:` (was only `m`/`top` → perpetual `fg-unknown`, blocked thaw); window dumpsys fallback; keep last-good FG when IPC budget empty
+
 ## v0.6.10
 
 - Invariants locked as Rust property/unit tests (`docs/INVARIANTS.md`); `policy` module for pure gates

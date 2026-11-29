@@ -97,6 +97,28 @@ pub fn boot_disable_allowed(allow_disable: bool, allow_disable_on_boot: bool) ->
     allow_disable && allow_disable_on_boot
 }
 
+
+/// Kill / swipe-away emptied the uid: sticky `frozen.*` must clear.
+/// Otherwise relaunch splash is instantly WAKE-refrozen mid-init (OP12 YYB loading hang).
+#[inline]
+pub fn clear_frozen_when_no_pids(pid_count: usize) -> bool {
+    pid_count == 0
+}
+
+/// WAKE re-freeze only after background delay, with live pids, and cgroup/CPU thawed.
+/// Never re-freeze a cold start that just appeared after kill.
+#[inline]
+pub fn may_wake_refreeze(
+    marker_frozen: bool,
+    pid_count: usize,
+    appears_thawed: bool,
+    bg_secs: u64,
+    delay_secs: u64,
+) -> bool {
+    marker_frozen && pid_count > 0 && appears_thawed && bg_secs >= delay_secs
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +239,27 @@ mod tests {
         assert!(!boot_disable_allowed(false, true));
         assert!(boot_disable_allowed(true, true));
     }
+
+
+    #[test]
+    fn clear_frozen_when_no_pids_after_kill() {
+        assert!(clear_frozen_when_no_pids(0));
+        assert!(!clear_frozen_when_no_pids(1));
+        assert!(!clear_frozen_when_no_pids(3));
+    }
+
+    #[test]
+    fn wake_refreeze_requires_bg_delay_and_pids() {
+        // Sticky marker + cold start (0 bg secs) must NOT refreeze splash
+        assert!(!may_wake_refreeze(true, 3, true, 0, 3));
+        assert!(!may_wake_refreeze(true, 3, true, 2, 3));
+        assert!(!may_wake_refreeze(true, 0, true, 10, 3));
+        assert!(!may_wake_refreeze(true, 3, false, 10, 3));
+        assert!(!may_wake_refreeze(false, 3, true, 10, 3));
+        assert!(may_wake_refreeze(true, 3, true, 3, 3));
+        assert!(may_wake_refreeze(true, 1, true, 30, 3));
+    }
+
 
     #[test]
     fn prop_ipc_budget_never_exceeds_limit() {
