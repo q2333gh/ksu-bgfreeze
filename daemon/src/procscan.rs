@@ -103,7 +103,11 @@ fn parse_status(path: &Path) -> Option<(u32, char)> {
     let mut tmp = [0u8; 2048];
     let n = f.read(&mut tmp).ok()?;
     buf.push_str(&String::from_utf8_lossy(&tmp[..n]));
+    parse_status_text(&buf)
+}
 
+/// Parse /proc/pid/status text (Uid + State). Public for TOCTOU unit tests.
+pub fn parse_status_text(buf: &str) -> Option<(u32, char)> {
     let mut uid = None;
     let mut state = '?';
     for line in buf.lines() {
@@ -117,13 +121,54 @@ fn parse_status(path: &Path) -> Option<(u32, char)> {
     Some((uid?, state))
 }
 
+/// Pure TOCTOU gate: act only when live uid still matches the intended uid.
+#[inline]
+pub fn pid_uid_matches(live: Option<u32>, want: u32) -> bool {
+    live == Some(want)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::{uid_actionable, MIN_APP_UID};
 
     #[test]
     fn scan_smoke() {
         let s = scan_procs().expect("scan");
-        assert!(!s.by_uid.is_empty() || true);
+        // Host may have few/no app UIDs; just ensure call succeeds.
+        let _ = s.by_uid.len();
+    }
+
+    #[test]
+    fn parse_status_extracts_uid_and_state() {
+        let sample = "Name:\tfoo\nState:\tS (sleeping)\nUid:\t10123\t10123\t10123\t10123\n";
+        assert_eq!(parse_status_text(sample), Some((10123, 'S')));
+        let stopped = "State:\tT (stopped)\nUid:\t10000 10000\n";
+        assert_eq!(parse_status_text(stopped), Some((10000, 'T')));
+    }
+
+    #[test]
+    fn parse_status_missing_uid_is_none() {
+        assert!(parse_status_text("State:\tR\n").is_none());
+    }
+
+    #[test]
+    fn toctou_recheck_rejects_uid_mismatch() {
+        // Bug fixed v0.5.1: must re-check before SIGSTOP / cgroup.procs write.
+        assert!(pid_uid_matches(Some(10123), 10123));
+        assert!(!pid_uid_matches(Some(1000), 10123)); // pid reused by system
+        assert!(!pid_uid_matches(None, 10123)); // gone
+        assert!(!pid_uid_matches(Some(9999), 10123));
+    }
+
+    #[test]
+    fn prop_scan_never_indexes_system_uids() {
+        let s = scan_procs().expect("scan");
+        for &uid in s.by_uid.keys() {
+            assert!(
+                uid_actionable(uid),
+                "proc snap must not index uid {uid} < {MIN_APP_UID}"
+            );
+        }
     }
 }

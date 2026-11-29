@@ -143,3 +143,36 @@ pub fn revive(pkg: &str) -> io::Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn critical_pkgs_refused() {
+        assert!(is_critical("android"));
+        assert!(is_critical("com.android.systemui"));
+        assert!(is_critical("com.oplus.battery"));
+        assert!(is_critical("com.android.launcher3"));
+        assert!(is_critical("me.weishu.kernelsu"));
+        assert!(!is_critical("com.tencent.android.qqdownloader"));
+        assert!(!is_critical("com.example.app"));
+    }
+
+    #[test]
+    fn binder_fail_patterns_from_incident() {
+        assert!(is_binder_fail("Failed transaction"));
+        assert!(is_binder_fail("DeadObjectException"));
+        assert!(is_binder_fail("RemoteException: boom"));
+        assert!(is_binder_fail("TimedOut waiting"));
+        assert!(is_binder_fail("command timeout"));
+        assert!(!is_binder_fail("verify-fail: package still enabled"));
+        assert!(!is_binder_fail("critical package"));
+    }
+
+    #[test]
+    fn apply_disable_refuses_critical_without_ipc() {
+        let err = apply_disable("com.android.systemui").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+}

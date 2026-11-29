@@ -95,3 +95,44 @@ pub fn run_capped(
     }
     Ok(buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{binder_fail_trips_circuit, BINDER_FAIL_TRIP, IPC_PER_POLL};
+
+    #[test]
+    fn ipc_budget_caps_at_per_poll_limit() {
+        let mut b = IpcBudget::new(IPC_PER_POLL);
+        for _ in 0..IPC_PER_POLL {
+            assert!(b.try_take());
+        }
+        assert!(!b.try_take());
+        assert!(!b.try_take());
+    }
+
+    #[test]
+    fn binder_fail_counter_trips_at_threshold() {
+        reset_binder_fails();
+        assert_eq!(binder_fail_count(), 0);
+        for i in 1..=BINDER_FAIL_TRIP {
+            note_binder_fail();
+            assert_eq!(binder_fail_count(), i);
+            assert_eq!(
+                binder_fail_trips_circuit(binder_fail_count()),
+                i >= BINDER_FAIL_TRIP
+            );
+        }
+        reset_binder_fails();
+        assert_eq!(binder_fail_count(), 0);
+        assert!(!binder_fail_trips_circuit(0));
+    }
+
+    #[test]
+    fn looks_binder_fail_matches_storm_signatures() {
+        assert!(looks_binder_fail("Failed transaction"));
+        assert!(looks_binder_fail("DeadObject"));
+        assert!(looks_binder_fail("RemoteException"));
+        assert!(!looks_binder_fail("ok"));
+    }
+}

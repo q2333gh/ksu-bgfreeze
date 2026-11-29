@@ -4,7 +4,7 @@
   const MOD = "/data/adb/modules/ksu-bgfreeze";
   const SH = "sh " + MOD + "/bin/apps.sh";
   const CACHE_KEY = "bgf_snapshot_v6";
-  const UI = "406";
+  const UI = "407";
 
   const statusEl = document.getElementById("status");
   const hintEl = document.getElementById("hint");
@@ -30,6 +30,9 @@
   let listMs = 0;
   let busy = false;
   let lastTap = 0;
+  let refreshGen = 0;
+  /** Serialize ksu.exec — KernelSU WebView often drops / hangs concurrent calls. */
+  let execTail = Promise.resolve();
 
   function setStatus(t) {
     if (statusEl) statusEl.textContent = t || "";
@@ -81,14 +84,17 @@
       }
       Promise.resolve()
         .then(() => fn(e))
-        .catch((err) => setStatus(String(err && err.message ? err.message : err)));
+        .catch((err) => {
+          setBusy(false);
+          setStatus(String(err && err.message ? err.message : err));
+        });
     };
     el.addEventListener("click", run);
     el.addEventListener("touchend", run, { passive: false });
   }
 
-  function exec(cmd, timeoutMs) {
-    const ms = timeoutMs || 10000;
+  function execOnce(cmd, timeoutMs) {
+    const ms = timeoutMs || 8000;
     return new Promise((resolve, reject) => {
       if (!window.ksu || typeof ksu.exec !== "function") {
         reject(new Error("请用 KernelSU 打开本模块 WebUI"));
@@ -96,23 +102,26 @@
       }
       const cb = "_bgf_" + Math.random().toString(36).slice(2);
       let done = false;
-      const timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        try {
-          delete window[cb];
-        } catch (_) {}
-        reject(new Error("超时"));
-      }, ms);
-      window[cb] = (errno, stdout, stderr) => {
+      const finish = (fn, arg) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        try {
-          delete window[cb];
-        } catch (_) {}
-        if (errno === 0 || errno === "0") resolve(stdout || "");
-        else reject(new Error(stderr || stdout || String(errno)));
+        // Keep a no-op so late KernelSU callbacks never throw / re-enter.
+        window[cb] = function () {};
+        setTimeout(() => {
+          try {
+            delete window[cb];
+          } catch (_) {}
+        }, 60000);
+        fn(arg);
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error("超时"));
+      }, ms);
+      window[cb] = (errno, stdout, stderr) => {
+        if (done) return;
+        if (errno === 0 || errno === "0") finish(resolve, stdout || "");
+        else finish(reject, new Error(stderr || stdout || String(errno)));
       };
       try {
         ksu.exec(cmd, "{}", cb);
@@ -120,12 +129,21 @@
         try {
           ksu.exec(cmd, cb);
         } catch (e2) {
-          clearTimeout(timer);
-          done = true;
-          reject(e2 || e1);
+          finish(reject, e2 || e1);
         }
       }
     });
+  }
+
+  /** One in-flight exec at a time; always advances the queue. */
+  function exec(cmd, timeoutMs) {
+    const run = () => execOnce(cmd, timeoutMs);
+    const p = execTail.then(run, run);
+    execTail = p.then(
+      () => {},
+      () => {}
+    );
+    return p;
   }
 
   function colorFor(pkg) {
@@ -381,10 +399,10 @@
   }
 
   async function doThaw(pkg) {
-    if (busy || !shouldAcceptTap()) return;
+    if (busy) return;
     setBusy(true, "解冻 " + pkg + "…");
     try {
-      await exec(SH + " thaw-pkg '" + pkg.replace(/'/g, "") + "'", 8000);
+      await exec(SH + " thaw-pkg '" + pkg.replace(/'/g, "") + "'", 6000);
       toast("已解冻");
       setStatus("已解冻 " + pkg);
     } catch (e) {
@@ -396,10 +414,10 @@
   }
 
   async function doLaunch(pkg) {
-    if (busy || !shouldAcceptTap()) return;
+    if (busy) return;
     setBusy(true, "打开 " + pkg + "…");
     try {
-      await exec(SH + " launch-pkg '" + pkg.replace(/'/g, "") + "'", 8000);
+      await exec(SH + " launch-pkg '" + pkg.replace(/'/g, "") + "'", 6000);
       toast("已打开");
       setStatus("已打开 " + pkg);
     } catch (e) {
@@ -419,6 +437,7 @@
     setBusy(true, "保存中…");
     try {
       if (mode !== savedMode) {
+        setStatus("保存模式…");
         await exec(SH + " set-mode " + mode, 8000);
         savedMode = mode;
       }
@@ -427,6 +446,7 @@
         pkgs.length === 0
           ? ""
           : " " + pkgs.map((p) => "'" + p.replace(/'/g, "") + "'").join(" ");
+      setStatus("写入黑名单…");
       await exec(SH + " set-blacklist" + arg, 10000);
       savedPkgs = pkgs.slice();
       saveCache();
@@ -468,47 +488,73 @@
     return o;
   }
 
-  async function checkHealth() {
-    try {
-      const st = parseStatus(await exec(SH + " status", 4000));
-      if (st.aligned === "0") {
-        toast("版本不一致：请用完整 zip hot-update");
-        setStatus(
-          "版本不一致 prop=" +
-            (st.prop || "?") +
-            " binary=" +
-            (st.binary || "?") +
-            " — 勿只热更脚本"
-        );
-        return false;
-      }
-      if (st.disabled === "1" || st.panic === "1") {
-        toast("模块已 panic/disable，daemon 未运行");
-        setStatus("daemon 停用 — 需 enable 或完整 hot-update");
-        return false;
-      }
-      return true;
-    } catch (_) {
-      return true;
+  function applyHealth(st) {
+    if (!st) return true;
+    if (st.aligned === "0") {
+      toast("版本不一致：请用完整 zip hot-update");
+      setStatus(
+        "版本不一致 prop=" +
+          (st.prop || "?") +
+          " binary=" +
+          (st.binary || "?") +
+          " — 勿只热更脚本"
+      );
+      return false;
     }
+    if (st.disabled === "1" || st.panic === "1") {
+      toast("模块已 panic/disable，daemon 未运行");
+      setStatus("daemon 停用 — 需 enable 或完整 hot-update");
+      return false;
+    }
+    return true;
   }
 
+  /**
+   * Fetch list then status (mode+health). Generation token drops stale results
+   * when reload/boot overlap. Preserves unsaved checkbox/mode edits.
+   */
   async function refreshFromDevice() {
-    setStatus("读取应用列表…");
-    await checkHealth();
+    const gen = ++refreshGen;
+    const keepDirty = isDirty();
+    const localChecked = keepDirty ? selectedPkgs().slice() : null;
+    const localMode = mode;
+
+    setStatus(apps.length ? "缓存 · 刷新列表…" : "读取应用列表…");
     const t0 = Date.now();
-    const raw = await exec(SH + " snapshot", 8000);
-    let modeRaw = "stop";
-    try {
-      modeRaw = await exec(SH + " get-mode", 3000);
-    } catch (_) {}
+    const raw = await exec(SH + " snapshot", 6000);
+    if (gen !== refreshGen) return;
+
+    const next = parseSnapshot(raw);
+    if (localChecked) {
+      const set = {};
+      for (let i = 0; i < localChecked.length; i++) set[localChecked[i]] = 1;
+      for (let i = 0; i < next.length; i++) next[i].checked = !!set[next[i].pkg];
+    }
+    apps = next;
     listMs = Date.now() - t0;
-    mode = String(modeRaw || "").trim() === "disable" ? "disable" : "stop";
-    savedMode = mode;
-    apps = parseSnapshot(raw);
-    savedPkgs = selectedPkgs();
+    if (!keepDirty) savedPkgs = selectedPkgs();
+    render();
+
+    setStatus("核对状态…");
+    let st = {};
+    try {
+      st = parseStatus(await exec(SH + " status", 3000));
+    } catch (_) {}
+    if (gen !== refreshGen) return;
+
+    const deviceMode = String(st.mode || "").trim() === "disable" ? "disable" : "stop";
+    if (keepDirty) {
+      mode = localMode;
+      // savedMode tracks last device-confirmed mode
+      savedMode = deviceMode;
+    } else {
+      mode = deviceMode;
+      savedMode = deviceMode;
+      savedPkgs = selectedPkgs();
+    }
     saveCache();
     render();
+    applyHealth(st);
   }
 
   async function boot() {
@@ -525,9 +571,12 @@
       setStatus("缓存 · 刷新中…");
     }
     try {
+      // Soft refresh: no busy overlay so cached list stays tappable.
       await refreshFromDevice();
     } catch (e) {
-      if (!apps.length) {
+      if (refreshGen && apps.length) {
+        setStatus("离线缓存（刷新失败）");
+      } else if (!apps.length) {
         setStatus(String(e.message || e));
         toast("加载失败");
       } else {
@@ -543,6 +592,21 @@
   function onActionTap(e) {
     const t = e.target;
     if (!t || !t.dataset) return;
+    if (!t.dataset.thaw && !t.dataset.launch) return;
+    if (busy) {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+      } catch (_) {}
+      return;
+    }
+    if (!shouldAcceptTap()) {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+      } catch (_) {}
+      return;
+    }
     if (t.dataset.thaw) {
       e.preventDefault();
       e.stopPropagation();

@@ -150,4 +150,5 @@ OP12 上这条曾把 system_server 打出 `Failed transaction`；**默认关闭*
 | `INDUSTRY_COMPARE.md` | 和 Hail / Freezeit / AOSP 比什么 |
 | `BIG_O_ANALYSIS.md` | 每轮扫描复杂度 |
 | `SYSTEMS_PROGRAMMING_REVIEW.md` | 特权 daemon 高压线 |
+| `INVARIANTS.md` | 不变量 ↔ `cargo test` 对照 |
 | `workflows/ship.md` | 发版固定链 |

@@ -25,6 +25,7 @@ KernelSU 黑名单后台冻结模块。人类总览：`README.md`。
 | 发版 runbook | skill `release` → `.cursor/skills/release/SKILL.md` |
 | 墓碑/冻结期望状态 | `docs/TOMBSTONE_PLAN.md`（权威状态机 + 实机结论） |
 | 系统编程硬边界 | `docs/SYSTEMS_PROGRAMMING_REVIEW.md` |
+| 不变量 ↔ 测试 | `docs/INVARIANTS.md`（`cd daemon && cargo test`） |
 | Big-O / 业界 | `docs/BIG_O_ANALYSIS.md` · `docs/INDUSTRY_COMPARE.md` |
 | 云朵台账 | `docs/CLOUD_RELEASE.md` |
 | OP12 事故 | `docs/INCIDENT_2026-11-28_OP12_SOFTLOCK.md` |

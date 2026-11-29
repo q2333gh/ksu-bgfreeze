@@ -47,7 +47,7 @@ WebUI 可选两种冻结模式：
 - [AGENTS.md](AGENTS.md) — Agent **路由表**（短）；细节见嵌套 AGENTS / `docs/` / Skills
 - [docs/CLOUD_RELEASE.md](docs/CLOUD_RELEASE.md) — 云朵合规台账
 - [docs/UX.md](docs/UX.md) — WebUI 交互
-- [docs/FEASIBILITY.md](docs/FEASIBILITY.md) — 可行性说明
+- [docs/INVARIANTS.md](docs/INVARIANTS.md) — 安全不变量 ↔ Rust 测试对照表
 - [docs/PERF_LIST.md](docs/PERF_LIST.md) — WebUI 列表大 O / 秒开策略
 
 ## 发版（CI，推 main 自动发）

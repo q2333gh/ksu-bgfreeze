@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.10
+
+- Invariants locked as Rust property/unit tests (`docs/INVARIANTS.md`); `policy` module for pure gates
+- Fix: binder freeze + missing cgroup path no longer leaves half-tombstone (roll binder back)
+- Dead docs removed: obsolete `FEASIBILITY.md` stub, shell-era `PERF_ANALYSIS_v0.4.1.md`
+- WebUI 407: serialize `ksu.exec` (single in-flight queue), refresh generation token, always clear busy; faster boot (cache → snapshot → status); drop overlapping get-mode/health round-trips that left the KernelSU WebView stuck
+
 ## v0.6.9
 
 - Phase 1 full tombstone path: opt-in `allow-binder-freeze` → BINDER_FREEZE then cgroup; thaw reverses

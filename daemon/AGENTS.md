@@ -5,7 +5,8 @@
 ## Stack
 
 - Rust edition 2021；CI：`aarch64-linux-android`（NDK）；本地可 musl（`CROSS_ROOT`）。
-- 入口：`src/main.rs`；模块：`config` / `freezer` / `binder` / `hail` / `ipc` / `lock` / `logutil` / `procscan`。
+- 入口：`src/main.rs`；模块：`policy` / `config` / `freezer` / `binder` / `hail` / `ipc` / `lock` / `logutil` / `procscan`。
+- `policy`：纯函数不变量（uid 门闩、mode 门闩、冻/解顺序、IPC trip）；主机 `cargo test` 可跑。
 - `version` 与 `module/module.prop` 对齐（`ship.sh` / `bump-version.sh` 会改 `Cargo.toml`）。
 
 ## Commands
@@ -13,6 +14,7 @@
 ```bash
 # 仓库根
 bash scripts/build-daemon.sh          # → module/bin/bgfreeze
+cd daemon && cargo test               # 不变量 / 回归（无需 /dev/binder）
 "$MOD/bin/bgfreeze" version|daemon|selfcheck
 ```
 

@@ -125,7 +125,7 @@ stdout/stderr  unbounded：极端 dumpsys 输出应设超时与字节上限。
 | Binder 每秒配额 | ❌（仅失败熔断） |
 | 绝对路径 exec | ✅ v0.5.1 |
 | cgroup freezer | ✅ v0.5.1 优先 `apps/uid_*/cgroup.freeze` |
-| Binder freeze | ❌（需驱动/框架，超出当前模块） |
+| Binder freeze | ✅ v0.6.9+ opt-in `allow-binder-freeze`（默认关；见 `INVARIANTS.md` I5–I8） |
 
 ---
 

@@ -13,7 +13,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::binder::{self, BinderStats};
-use crate::procscan::{pid_uid, UidSnap};
+use crate::policy::{self, FreezeStep};
+use crate::procscan::{pid_uid, pid_uid_matches, UidSnap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -81,6 +82,69 @@ fn read_trim(path: &Path) -> io::Result<String> {
     Ok(fs::read_to_string(path)?.trim().to_string())
 }
 
+/// Testable freeze pipeline: binder failure never invokes CPU; CPU failure rolls binder back.
+///
+/// `cpu_freeze` returning `Ok(None)` means "no cgroup node" — binder is rolled back so we
+/// never leave a binder-only freeze (counterexample found 2026-11-29).
+pub fn freeze_pipeline<BF, CF, RB>(
+    uid: u32,
+    allow_binder: bool,
+    mut binder_freeze: BF,
+    mut cpu_freeze: CF,
+    mut binder_rollback: RB,
+) -> io::Result<(usize, Option<BinderStats>)>
+where
+    BF: FnMut() -> io::Result<BinderStats>,
+    CF: FnMut() -> io::Result<Option<usize>>,
+    RB: FnMut(),
+{
+    if !policy::uid_actionable(uid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refuse system uid",
+        ));
+    }
+
+    // Documented order must match policy::freeze_order.
+    debug_assert_eq!(
+        policy::freeze_order(allow_binder).first().copied(),
+        Some(if allow_binder {
+            FreezeStep::Binder
+        } else {
+            FreezeStep::Cpu
+        })
+    );
+
+    let mut binder_stats = None;
+    if allow_binder {
+        match binder_freeze() {
+            Ok(st) => binder_stats = Some(st),
+            Err(e) => {
+                // Invariant: binder fail → do not proceed to cgroup/CPU.
+                debug_assert!(!policy::should_cpu_freeze_after_binder(false));
+                return Err(e);
+            }
+        }
+    }
+
+    match cpu_freeze() {
+        Ok(Some(n)) => Ok((n, binder_stats)),
+        Ok(None) => {
+            // No CPU target — undo binder so we don't leave a half-tombstone.
+            if allow_binder {
+                binder_rollback();
+            }
+            Ok((0, None))
+        }
+        Err(e) => {
+            if allow_binder {
+                binder_rollback();
+            }
+            Err(e)
+        }
+    }
+}
+
 /// Freeze app uid. When `binder` is true: BINDER_FREEZE first, then CPU freeze.
 pub fn freeze_uid(
     backend: Backend,
@@ -88,38 +152,36 @@ pub fn freeze_uid(
     snap: &UidSnap,
     binder: bool,
 ) -> io::Result<FreezeResult> {
-    if uid < 10000 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refuse system uid",
-        ));
-    }
+    let (units, binder_st) = freeze_pipeline(
+        uid,
+        binder,
+        || binder::freeze_uid_pids(uid, &snap.pids),
+        || cpu_freeze(backend, uid, snap),
+        || {
+            let _ = binder::thaw_uid_pids(uid, &snap.pids);
+        },
+    )?;
+    Ok(FreezeResult {
+        units,
+        binder: binder_st,
+    })
+}
 
-    let mut out = FreezeResult::default();
-
-    if binder {
-        let st = binder::freeze_uid_pids(uid, &snap.pids)?;
-        out.binder = Some(st);
-    }
-
-    let cpu: usize = match backend {
+fn cpu_freeze(backend: Backend, uid: u32, snap: &UidSnap) -> io::Result<Option<usize>> {
+    match backend {
         Backend::CgroupUid => {
             let Some(p) = uid_freeze_path(uid) else {
-                // App cgroup not created yet (no process) — nothing to freeze.
-                return Ok(out);
+                // App cgroup not created yet — signal pipeline to roll binder back.
+                return Ok(None);
             };
             write_one(&p, "1")?;
             if read_trim(&p)? != "1" {
-                // Roll back binder if we set it.
-                if binder {
-                    let _ = binder::thaw_uid_pids(uid, &snap.pids);
-                }
                 return Err(io::Error::new(
                     io::ErrorKind::Other,
                     "cgroup.freeze verify-fail",
                 ));
             }
-            1
+            Ok(Some(1))
         }
         Backend::FreezerV1 => {
             let mut n = 0;
@@ -133,13 +195,10 @@ pub fn freeze_uid(
                 )?;
                 n += 1;
             }
-            n
+            Ok(Some(n))
         }
-        Backend::SigStop => snap.stop_running_checked(uid),
-    };
-
-    out.units = cpu;
-    Ok(out)
+        Backend::SigStop => Ok(Some(snap.stop_running_checked(uid))),
+    }
 }
 
 /// Thaw: CPU first, then binder unfreeze (AOSP reverse order).
@@ -149,9 +208,18 @@ pub fn thaw_uid(
     snap: &UidSnap,
     binder: bool,
 ) -> io::Result<FreezeResult> {
-    if uid < 10000 {
+    if !policy::uid_actionable(uid) {
         return Ok(FreezeResult::default());
     }
+
+    debug_assert_eq!(
+        policy::thaw_order(binder),
+        if binder {
+            &[FreezeStep::Cpu, FreezeStep::Binder][..]
+        } else {
+            &[FreezeStep::Cpu][..]
+        }
+    );
 
     let mut out = FreezeResult::default();
 
@@ -205,7 +273,8 @@ pub fn is_cgroup_frozen(uid: u32) -> bool {
 }
 
 fn pid_still_uid(pid: i32, want: u32) -> bool {
-    pid_uid(pid).map(|u| u == want).unwrap_or(false)
+    // TOCTOU: re-check /proc/pid/status Uid immediately before cgroup.procs write / signal.
+    pid_uid_matches(pid_uid(pid), want)
 }
 
 /// Human/agent diagnostics for freeze capability on this device.
@@ -227,4 +296,148 @@ pub fn diagnose(allow_binder: bool) -> String {
     lines.push(format!("binder_freeze={}", binder::probe()));
     lines.push(format!("allow_binder_freeze={allow_binder}"));
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn refuse_system_uid_never_calls_phases() {
+        let binder_called = Cell::new(false);
+        let cpu_called = Cell::new(false);
+        let err = freeze_pipeline(
+            1000,
+            true,
+            || {
+                binder_called.set(true);
+                Ok(BinderStats::default())
+            },
+            || {
+                cpu_called.set(true);
+                Ok(Some(1))
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert!(!binder_called.get());
+        assert!(!cpu_called.get());
+    }
+
+    #[test]
+    fn binder_fail_does_not_proceed_to_cpu() {
+        let cpu_called = Cell::new(false);
+        let err = freeze_pipeline(
+            10123,
+            true,
+            || {
+                Err(io::Error::new(
+                    ErrorKind::Other,
+                    "binder-freeze all-fail",
+                ))
+            },
+            || {
+                cpu_called.set(true);
+                Ok(Some(1))
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("binder-freeze"));
+        assert!(
+            !cpu_called.get(),
+            "cgroup/CPU must not run after binder failure"
+        );
+    }
+
+    #[test]
+    fn binder_ok_then_cpu_runs() {
+        let order = Cell::new(Vec::new());
+        let (n, st) = freeze_pipeline(
+            10123,
+            true,
+            || {
+                order.set({
+                    let mut v = order.take();
+                    v.push("binder");
+                    v
+                });
+                Ok(BinderStats { ok: 1, fail: 0 })
+            },
+            || {
+                order.set({
+                    let mut v = order.take();
+                    v.push("cpu");
+                    v
+                });
+                Ok(Some(1))
+            },
+            || {},
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(st.unwrap().ok, 1);
+        assert_eq!(order.into_inner(), vec!["binder", "cpu"]);
+    }
+
+    #[test]
+    fn missing_cpu_target_rolls_back_binder() {
+        let rolled = Cell::new(false);
+        let (n, st) = freeze_pipeline(
+            10123,
+            true,
+            || Ok(BinderStats { ok: 2, fail: 0 }),
+            || Ok(None),
+            || rolled.set(true),
+        )
+        .unwrap();
+        assert_eq!(n, 0);
+        assert!(st.is_none());
+        assert!(rolled.get(), "binder must thaw when cgroup path absent");
+    }
+
+    #[test]
+    fn cpu_verify_fail_rolls_back_binder() {
+        let rolled = Cell::new(false);
+        let err = freeze_pipeline(
+            10123,
+            true,
+            || Ok(BinderStats { ok: 1, fail: 0 }),
+            || Err(io::Error::new(ErrorKind::Other, "cgroup.freeze verify-fail")),
+            || rolled.set(true),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("verify-fail"));
+        assert!(rolled.get());
+    }
+
+    #[test]
+    fn no_binder_gate_skips_binder_phase() {
+        let binder_called = Cell::new(false);
+        let (n, st) = freeze_pipeline(
+            10123,
+            false,
+            || {
+                binder_called.set(true);
+                Ok(BinderStats::default())
+            },
+            || Ok(Some(3)),
+            || {},
+        )
+        .unwrap();
+        assert_eq!(n, 3);
+        assert!(st.is_none());
+        assert!(!binder_called.get());
+    }
+
+    #[test]
+    fn thaw_order_cpu_before_binder_policy() {
+        assert_eq!(
+            policy::thaw_order(true),
+            &[FreezeStep::Cpu, FreezeStep::Binder]
+        );
+    }
 }

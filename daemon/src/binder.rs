@@ -8,7 +8,8 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use crate::procscan::pid_uid;
+use crate::policy;
+use crate::procscan::{pid_uid, pid_uid_matches};
 
 /// Matches linux/android/binder.h `struct binder_freeze_info`.
 #[repr(C)]
@@ -29,9 +30,9 @@ struct BinderFrozenStatusInfo {
 }
 
 // _IOW('b', 14, binder_freeze_info) / _IOWR('b', 15, binder_frozen_status_info)
-// musl/android libc ioctl request is signed Ioctl (c_int / i32).
-const BINDER_FREEZE: libc::c_int = 0x400c_620e_u32 as libc::c_int;
-const BINDER_GET_FROZEN_INFO: libc::c_int = 0xc00c_620f_u32 as libc::c_int;
+// Host glibc: Ioctl = c_ulong; Android musl: c_int — cast from u32 works on both.
+const BINDER_FREEZE: libc::Ioctl = 0x400c_620e_u32 as libc::Ioctl;
+const BINDER_GET_FROZEN_INFO: libc::Ioctl = 0xc00c_620f_u32 as libc::Ioctl;
 
 const DEFAULT_TIMEOUT_MS: u32 = 500;
 const EAGAIN_RETRIES: u32 = 6;
@@ -123,7 +124,7 @@ pub fn thaw_uid_pids(uid: u32, pids: &[(i32, char)]) -> BinderStats {
 }
 
 fn freeze_or_thaw(uid: u32, pids: &[(i32, char)], enable: bool) -> io::Result<BinderStats> {
-    if uid < 10000 {
+    if !policy::uid_actionable(uid) {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
             "refuse system uid binder-freeze",
@@ -177,5 +178,28 @@ fn freeze_or_thaw(uid: u32, pids: &[(i32, char)], enable: bool) -> io::Result<Bi
 }
 
 fn pid_still_uid(pid: i32, want: u32) -> bool {
-    pid_uid(pid).map(|u| u == want).unwrap_or(false)
+    // TOCTOU harden: re-read Uid before each BINDER_FREEZE ioctl.
+    pid_uid_matches(pid_uid(pid), want)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuse_system_uid_binder_freeze() {
+        let err = freeze_uid_pids(0, &[(1, 'S')]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        let err = freeze_uid_pids(9999, &[]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn ioctl_request_constants_match_uapi_layout() {
+        // _IOW('b', 14, 12-byte struct) / _IOWR('b', 15, 12-byte struct)
+        assert_eq!(BINDER_FREEZE as u32, 0x400c_620e);
+        assert_eq!(BINDER_GET_FROZEN_INFO as u32, 0xc00c_620f);
+        assert_eq!(std::mem::size_of::<BinderFreezeInfo>(), 12);
+        assert_eq!(std::mem::size_of::<BinderFrozenStatusInfo>(), 12);
+    }
 }

@@ -13,6 +13,7 @@ mod hail;
 mod ipc;
 mod lock;
 mod logutil;
+mod policy;
 mod procscan;
 
 use std::collections::{HashMap, HashSet};
@@ -37,10 +38,6 @@ const WATCH_EVERY: Duration = Duration::from_secs(60);
 const FAIL_COOLDOWN: Duration = Duration::from_secs(600);
 const FG_CACHE: Duration = Duration::from_secs(8);
 const PKG_LIST_MIN_REFRESH: Duration = Duration::from_secs(30);
-/// Max am/pm/dumpsys calls per poll (fail-safe budget).
-const IPC_PER_POLL: u32 = 3;
-/// Trip circuit after this many binder fails in process lifetime.
-const BINDER_FAIL_TRIP: u32 = 3;
 const DUMPSYS_TIMEOUT: Duration = Duration::from_secs(2);
 const DUMPSYS_MAX: usize = 256 * 1024;
 
@@ -131,7 +128,7 @@ fn run_daemon() -> io::Result<()> {
         paths.disable_allowed(),
         paths.binder_freeze_allowed(),
         binder::probe(),
-        IPC_PER_POLL
+        policy::IPC_PER_POLL
     ))?;
 
     let mut pkg_index: HashMap<String, u32> = HashMap::new();
@@ -173,23 +170,23 @@ fn run_daemon() -> io::Result<()> {
             break;
         }
 
-        if ipc::binder_fail_count() >= BINDER_FAIL_TRIP {
+        if policy::binder_fail_trips_circuit(ipc::binder_fail_count()) {
             trip_circuit(&paths, "binder-fail-budget")?;
             log.write("circuit-open binder-fail-budget")?;
             ipc::reset_binder_fails();
         }
 
         settings.reload_mode(&paths)?;
-        if paths.circuit.is_file() {
-            settings.mode = Mode::Stop;
-        }
-        if settings.mode == Mode::Disable && !paths.disable_allowed() {
-            settings.mode = Mode::Stop;
-        }
+        // Re-apply gates (circuit / allow-disable) — policy is source of truth.
+        settings.mode = policy::effective_mode(
+            settings.mode,
+            paths.circuit.is_file(),
+            paths.disable_allowed(),
+        );
 
         let blacklist = read_blacklist(&paths.blacklist)?;
         // Safe idle: empty list → no dumpsys, no /proc storm
-        if blacklist.is_empty() {
+        if policy::blacklist_is_idle(&blacklist) {
             thread::sleep(POLL_IDLE);
             continue;
         }
@@ -201,7 +198,7 @@ fn run_daemon() -> io::Result<()> {
             &mut pkg_refresh_at,
         )?;
 
-        let mut budget = IpcBudget::new(IPC_PER_POLL);
+        let mut budget = IpcBudget::new(policy::IPC_PER_POLL);
 
         // Foreground: required for safe freeze. On failure → skip freeze this round.
         let (fg, fg_ok) = foreground_pkg(&mut fg_cache, &mut budget);
@@ -239,7 +236,7 @@ fn run_daemon() -> io::Result<()> {
             let Some(&uid) = pkg_index.get(pkg.as_str()) else {
                 continue;
             };
-            if uid < 10000 {
+            if !policy::uid_actionable(uid) {
                 continue;
             }
 
@@ -409,7 +406,7 @@ fn tick_stop(
 
     let empty = UidSnap::default();
     let us = snap.by_uid.get(&uid).unwrap_or(&empty);
-    let use_binder = paths.binder_freeze_allowed();
+    let use_binder = policy::binder_freeze_enabled(paths.binder_freeze_allowed());
 
     if fg.as_deref() == Some(pkg) {
         bg_since.remove(pkg);
@@ -631,4 +628,54 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_pkg_from_resumed_line() {
+        let line = "  mResumedActivity: ActivityRecord{abc u0 com.example.app/.MainActivity t3}";
+        assert_eq!(
+            extract_pkg_from_activity_line(line).as_deref(),
+            Some("com.example.app")
+        );
+    }
+
+    #[test]
+    fn extract_pkg_rejects_noise() {
+        assert!(extract_pkg_from_activity_line("no slash here").is_none());
+        assert!(extract_pkg_from_activity_line("token / alone").is_none());
+    }
+
+    #[test]
+    fn read_blacklist_skips_comments_and_blank() {
+        let dir = std::env::temp_dir().join(format!(
+            "bgfreeze-bl-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("blacklist.txt");
+        fs::write(
+            &path,
+            "# comment\n\ncom.a\n  com.b  \n#x\n",
+        )
+        .unwrap();
+        let bl = read_blacklist(&path).unwrap();
+        assert_eq!(bl, vec!["com.a".to_string(), "com.b".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_blacklist_is_empty_idle() {
+        let path = std::env::temp_dir().join(format!(
+            "bgfreeze-missing-bl-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let bl = read_blacklist(&path).unwrap();
+        assert!(policy::blacklist_is_idle(&bl));
+    }
 }
